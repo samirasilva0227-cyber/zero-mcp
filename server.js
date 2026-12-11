@@ -6,63 +6,66 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { z } from "zod";
 
 const app = express();
-app.use(express.json());
+app.use(express.json({ limit: "1mb" }));
 
 const TOKEN = process.env.ZERO_TOKEN;
-
-if (!TOKEN) {
-  throw new Error("Configure ZERO_TOKEN nas variáveis de ambiente.");
-}
+if (!TOKEN) throw new Error("Configure ZERO_TOKEN no Render.");
 
 const queue = [];
-const results = new Map();
+const pending = new Map();
 
-function authorized(req, res, next) {
+function auth(req, res, next) {
   if (req.headers.authorization !== `Bearer ${TOKEN}`) {
-    return res.status(401).json({ error: "Unauthorized" });
+    return res.status(401).json({ error: "Token inválido" });
   }
   next();
 }
 
-// Roblox busca comandos nesta rota
-app.get("/bridge/next", authorized, (req, res) => {
-  const command = queue.shift();
-  res.json(command || null);
+app.get("/", (_req, res) => {
+  res.send("ZERO MCP ONLINE");
 });
 
-// Roblox devolve o resultado nesta rota
-app.post("/bridge/result", authorized, (req, res) => {
-  const { id, result, error } = req.body || {};
+// Ponte Roblox: recebe comandos
+app.get("/bridge/next", auth, (_req, res) => {
+  res.json(queue.shift() || null);
+});
 
-  if (!id || (!results.has(id) && !queue.some(c => c.id === id))) {
-    return res.status(404).json({ error: "Unknown command" });
+// Ponte Roblox: devolve resultados
+app.post("/bridge/result", auth, (req, res) => {
+  const { id, result, error } = req.body || {};
+  if (!id || !pending.has(id)) {
+    return res.status(404).json({ error: "Comando não encontrado" });
   }
 
-  results.set(id, { result, error });
+  pending.set(id, { result, error, done: true });
   res.json({ ok: true });
 });
 
-app.get("/", (req, res) => {
-  res.send("ZERO MCP Server online");
-});
+function sendCommand(action, data = {}) {
+  const id = randomUUID();
+  queue.push({ id, action, ...data });
+  pending.set(id, { done: false });
+  return id;
+}
 
-app.post("/mcp", async (req, res) => {
-  if (req.headers.authorization !== `Bearer ${TOKEN}`) {
-    return res.status(401).json({ error: "Unauthorized" });
-  }
-
+app.all("/mcp", auth, async (req, res) => {
   const server = new McpServer({
     name: "ZERO MCP",
     version: "1.0.0"
   });
 
-  server.tool("roblox_ping", "Testa a conexão com a ponte Roblox", {}, async () => ({
-    content: [{ type: "text", text: "ZERO MCP online. A ponte Roblox precisa estar conectada." }]
-  }));
+  server.tool(
+    "roblox_ping",
+    "Verifica se o servidor ZERO MCP está online",
+    {},
+    async () => ({
+      content: [{ type: "text", text: "ZERO MCP online!" }]
+    })
+  );
 
   server.tool(
     "roblox_create_part",
-    "Envia um comando para criar uma peça no Roblox",
+    "Cria uma peça no Roblox através da ponte",
     {
       name: z.string().default("ZERO Part"),
       x: z.number().default(0),
@@ -70,10 +73,7 @@ app.post("/mcp", async (req, res) => {
       z: z.number().default(0)
     },
     async ({ name, x, y, z }) => {
-      const id = randomUUID();
-      queue.push({
-        id,
-        action: "CREATE_PART",
+      const id = sendCommand("CREATE_PART", {
         name,
         position: { x, y, z }
       });
@@ -81,7 +81,7 @@ app.post("/mcp", async (req, res) => {
       return {
         content: [{
           type: "text",
-          text: `Comando ${id} enviado à fila. Aguarde a ponte Roblox executar.`
+          text: `Comando ${id} enviado à ponte Roblox.`
         }]
       };
     }
@@ -89,16 +89,14 @@ app.post("/mcp", async (req, res) => {
 
   server.tool(
     "roblox_list_workspace",
-    "Solicita uma lista dos objetos do Workspace",
+    "Lista os objetos do Workspace",
     {},
     async () => {
-      const id = randomUUID();
-      queue.push({ id, action: "LIST_WORKSPACE" });
-
+      const id = sendCommand("LIST_WORKSPACE");
       return {
         content: [{
           type: "text",
-          text: `Solicitação ${id} enviada à fila Roblox.`
+          text: `Pedido ${id} enviado à ponte Roblox.`
         }]
       };
     }
@@ -111,9 +109,9 @@ app.post("/mcp", async (req, res) => {
   try {
     await server.connect(transport);
     await transport.handleRequest(req, res, req.body);
-  } catch (error) {
-    console.error(error);
-    if (!res.headersSent) res.status(500).end("MCP error");
+  } catch (err) {
+    console.error(err);
+    if (!res.headersSent) res.status(500).end("Erro MCP");
   } finally {
     await transport.close();
     await server.close();
@@ -122,6 +120,5 @@ app.post("/mcp", async (req, res) => {
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, "0.0.0.0", () => {
-  console.log(`ZERO MCP running on port ${PORT}`);
+  console.log("ZERO MCP ativo na porta " + PORT);
 });
-    
